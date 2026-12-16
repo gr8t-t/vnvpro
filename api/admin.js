@@ -2,7 +2,7 @@ import Redis from 'ioredis';
 
 const redis = new Redis(process.env.REDIS_URL);
 
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '09130370801Maviegr8@';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';  // set ADMIN_PASSWORD in Vercel env; no hard-coded fallback
 const USERS_KEY = 'vnv_users';
 const BANK_KEY = 'vnv_bank_details';
 const WALLETS_KEY = 'vnv_crypto_wallets';
@@ -35,7 +35,7 @@ export default async function handler(req, res) {
 
   if (!action) return res.status(400).json({ error: 'Missing action' });
 
-  const isAdmin = password === ADMIN_PASSWORD;
+  const isAdmin = !!ADMIN_PASSWORD && password === ADMIN_PASSWORD;
 
   try {
 
