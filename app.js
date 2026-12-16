@@ -92,6 +92,14 @@ let falConn = null;              // fal.realtime signaling connection
 let falPc = null;                // RTCPeerConnection to Decart (via fal)
 let falBillTimer = null;         // wall-clock coin billing (fal has no generationTick)
 let falConnected = false;
+// Xmax X2.2 realtime (alternative provider, selected as "xmax" in the model tray)
+let xmaxSDK = null;              // the loaded @xmaxai/web-sdk module
+let xmaxClient = null;
+let xmaxRealtime = null;         // realtime manager
+let xmaxLocalStream = null;      // SDK camera stream
+let xmaxInputView = null;        // SDK local preview view (in the input box)
+let xmaxBillTimer = null;        // wall-clock coin billing
+let xmaxConnected = false;
 let referenceFile = null;
 let backgroundFile = null;       // optional uploaded background (composited behind the avatar)
 let bgRemovalMod = null;         // lazy-loaded @imgly/background-removal module
@@ -168,7 +176,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Restore the user's last AI-model choice (defaults to Lucy 2.5)
   try {
     const savedModel = localStorage.getItem('vnv_video_model');
-    if (savedModel === 'lucy-2.1' || savedModel === 'lucy-2.5' || savedModel === 'fal') videoModelId = savedModel;
+    if (savedModel === 'lucy-2.1' || savedModel === 'lucy-2.5' || savedModel === 'fal' || savedModel === 'xmax') videoModelId = savedModel;
   } catch (_) {}
   const modelSel = document.getElementById('modelSelect');
   if (modelSel) modelSel.value = videoModelId;
@@ -747,12 +755,13 @@ function playPreview(e, id) {
 // Locked in at connect() time, so it can only change before Start; the whole
 // mode-selector row (which holds this dropdown) is greyed while streaming.
 function setVideoModel(v) {
-  videoModelId = (v === 'lucy-2.1' || v === 'fal') ? v : 'lucy-2.5';
+  videoModelId = (v === 'lucy-2.1' || v === 'fal' || v === 'xmax') ? v : 'lucy-2.5';
   try { localStorage.setItem('vnv_video_model', videoModelId); } catch (_) {}
   applyModelEnhanceDefault();
 }
 // True when the model tray is set to run Lucy through fal.ai instead of Decart.
 function isFalProvider() { return videoModelId === 'fal'; }
+function isXmaxProvider() { return videoModelId === 'xmax'; }
 const FAL_MODEL_ID = 'decart/lucy-2-5/realtime';
 
 // Lucy 2.5 renders at a higher resolution, and the Enhance pass on that output
@@ -997,6 +1006,9 @@ function setStatus(text, live) {
 
 // ─── VIDEO STREAM ──────────────────────────────────────────────────────────────
 async function startVideoStream() {
+  // Xmax provider: its SDK manages its own camera + token, so branch before the Decart key/camera grab.
+  if (isXmaxProvider()) { settingsApplied = false; await startXmaxVideoStream(); return; }
+
   // Ensure the Decart API key is loaded (fal.ai uses its own server-minted token instead).
   if (!isFalProvider() && !decartApiKey) {
     const ok = await keyLoadPromise;
@@ -1080,6 +1092,11 @@ function stopVideoStream() {
   if (falPc) { try { falPc.close(); } catch (_) {} falPc = null; }
   if (falConn) { try { falConn.close?.(); } catch (_) {} falConn = null; }
   falConnected = false;
+  // Xmax teardown
+  if (xmaxBillTimer) { clearInterval(xmaxBillTimer); xmaxBillTimer = null; }
+  if (xmaxInputView) { try { xmaxInputView.detach?.(); } catch (_) {} try { xmaxInputView.track = undefined; } catch (_) {} xmaxInputView = null; }
+  if (xmaxRealtime) { try { xmaxRealtime.close?.(); } catch (_) {} xmaxRealtime = null; }
+  xmaxClient = null; xmaxLocalStream = null; xmaxConnected = false;
   const inputVideo = document.getElementById('inputVideo');
   if (inputVideo.srcObject) {
     inputVideo.srcObject.getTracks().forEach(t => t.stop());
@@ -1247,6 +1264,102 @@ async function startFalVideoStream(camStream, outputVideo) {
   // starts the WebRTC signaling) once you send something. Kick it off.
   try { falConn.send({}); console.log('[fal] kicked off connection with send({})'); }
   catch (err) { console.log('[fal] initial send failed', err); }
+}
+
+// ── Xmax X2.2 realtime ───────────────────────────────────────────────────────
+// Runs Xmax's own real-time video model (independent of Decart). The @xmaxai
+// Web SDK handles the WebRTC internally: we mint a short-lived tk- token from our
+// backend, let the SDK own the camera, feed it the reference image + prompt, and
+// route the native output track into vnvpro's existing output canvas (for OBS).
+// Billing is wall-clock (Xmax meters credits on its side; our coins drain here).
+function startXmaxBilling() {
+  if (xmaxBillTimer) clearInterval(xmaxBillTimer);
+  lastBilledSeconds = 0;
+  let secs = 0;
+  const counter = document.getElementById('billingCounter');
+  xmaxBillTimer = setInterval(() => {
+    if (!isStreaming) return;
+    secs += 1;
+    const el = document.getElementById('billingSecs'); if (el) el.textContent = secs;
+    if (counter) counter.style.display = 'block';
+    drainCoins(1, billMode());
+  }, 1000);
+}
+
+async function startXmaxVideoStream() {
+  console.log('[xmax] starting — minting token + loading SDK…');
+  // 1) short-lived token from our backend (permanent uk- key stays server-side)
+  const tr = await fetch('/api/xmax-token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: currentEmail }) });
+  if (!tr.ok) { const t = await tr.text().catch(() => ''); throw new Error('Could not authorize Xmax session' + (t ? ': ' + t.slice(0, 120) : '')); }
+  const { temporaryApiKey } = await tr.json();
+  console.log('[xmax] token ok; loading SDK');
+
+  // 2) SDK
+  const SDK = await import('https://esm.sh/@xmaxai/web-sdk@2.2.0');
+  xmaxSDK = SDK;
+  const { XmaxClient, XmaxConfiguration, XmaxEnvironment, RealtimeConfiguration, RealtimeModel,
+          RealtimeContext, RealtimeCamera, CameraPosition, RealtimeMicrophone, XmaxRealtimeVideoView,
+          VideoContentMode, supportedVideoFormats, defaultCameraVideoFormat } = SDK;
+
+  xmaxClient = new XmaxClient(new XmaxConfiguration({ apiKey: temporaryApiKey, environment: XmaxEnvironment.global }));
+  xmaxRealtime = xmaxClient.createRealtimeManager(new RealtimeConfiguration({ model: RealtimeModel.x2_2 }));
+
+  const outputVideo = document.getElementById('outputVideo');
+
+  // 3) native output track -> vnvpro output video -> OBS canvas mirror
+  xmaxRealtime.setRemoteMediaTracksListener((tracks) => {
+    if (!tracks || !tracks.videoTrack) return;
+    const stream = new MediaStream([tracks.videoTrack]);
+    outputVideo.srcObject = stream;
+    document.getElementById('outputPlaceholder').style.display = 'none';
+    window.aiOutputStream = stream;
+    outputVideo.style.display = 'block';
+    startOutputMirror();
+    console.log('[xmax] remote track attached');
+  });
+  try { xmaxRealtime.setStateListener && xmaxRealtime.setStateListener((s) => {
+    const st = s && (s.state !== undefined ? s.state : s);
+    console.log('[xmax] state', st, s && s.reason);
+  }); } catch (_) {}
+
+  // 4) local camera (SDK), landscape for X2.2; preview in vnvpro's input box
+  const fmt = (supportedVideoFormats(xmaxRealtime.configuration.model).find(f => f.width > f.height))
+    || defaultCameraVideoFormat(xmaxRealtime.configuration.model);
+  xmaxLocalStream = await xmaxRealtime.createLocalCameraStream({
+    videoFormat: fmt,
+    camera: RealtimeCamera.position(CameraPosition.front),
+    microphone: RealtimeMicrophone.disabled,
+  });
+  try {
+    xmaxInputView = new XmaxRealtimeVideoView({ videoContentMode: VideoContentMode.fill, isInteractionEnabled: false });
+    xmaxInputView.track = xmaxLocalStream.videoTrack;
+    xmaxInputView.attach(document.getElementById('inputVideoBox'));
+    document.getElementById('inputPlaceholder').style.display = 'none';
+  } catch (e) { console.log('[xmax] input preview failed', e); }
+
+  // 5) reference image -> upload -> URL
+  let referencePath = null;
+  if (referenceFile) {
+    try {
+      const blob = await buildReferenceImage();
+      const storage = xmaxClient.createStorageService();
+      const uploaded = await storage.uploadImage({ data: blob, fileName: 'reference.jpg', contentType: blob.type || 'image/jpeg' });
+      referencePath = uploaded && (uploaded.url || uploaded.path || (typeof uploaded === 'string' ? uploaded : null));
+      console.log('[xmax] reference uploaded', !!referencePath);
+    } catch (e) { console.log('[xmax] reference upload failed', e); showToast('Could not upload the reference image.', 'error'); }
+  }
+
+  // 6) prompt + start generation
+  const promptEl = document.getElementById('promptInput');
+  const prompt = (promptEl && promptEl.value.trim()) || (referencePath
+    ? 'Replace the person in the video with the character in the reference image. Follow my exact movements, pose and hand positions precisely, and keep any objects I hold unchanged.'
+    : 'Transform the person in the video naturally and follow my exact movements.');
+  xmaxConnected = true;
+  const context = new RealtimeContext(referencePath ? { prompt, referencePath } : { prompt });
+  await xmaxRealtime.startGeneration({ localStream: xmaxLocalStream, context });
+  settingsApplied = true;
+  startXmaxBilling();
+  console.log('[xmax] generation started');
 }
 
 // ── AI-output canvas mirror (for OBS) ────────────────────────────────────────
@@ -1427,6 +1540,29 @@ async function buildReferenceImage() {
 }
 
 async function applyVideoSettings(initial) {
+  // Xmax: re-run generation with the new prompt / reference (updates live, no reconnect).
+  if (isXmaxProvider()) {
+    if (!xmaxRealtime || !xmaxConnected || !xmaxSDK) { if (!initial) showToast('Start streaming first.', 'info'); return; }
+    if (initial) { settingsApplied = true; return; }   // initial generation already started in startXmaxVideoStream
+    try {
+      let referencePath = null;
+      if (referenceFile) {
+        const blob = await buildReferenceImage();
+        const storage = xmaxClient.createStorageService();
+        const up = await storage.uploadImage({ data: blob, fileName: 'reference.jpg', contentType: blob.type || 'image/jpeg' });
+        referencePath = up && (up.url || up.path || (typeof up === 'string' ? up : null));
+      }
+      let p = document.getElementById('promptInput').value.trim();
+      if (!p) p = referencePath
+        ? 'Replace the person with the reference character; follow my exact movements and keep objects I hold unchanged.'
+        : 'Transform the person naturally and follow my movements.';
+      const context = new xmaxSDK.RealtimeContext(referencePath ? { prompt: p, referencePath } : { prompt: p });
+      await xmaxRealtime.startGeneration({ localStream: xmaxLocalStream, context });
+      settingsApplied = true;
+      showToast('Settings applied.', 'success');
+    } catch (err) { showToast('Could not apply settings: ' + (err.message || err), 'error'); }
+    return;
+  }
   const fal = isFalProvider();
   if (fal) {
     if (!falConn || !falConnected) { if (!initial) showToast('Start streaming first.', 'info'); return; }
