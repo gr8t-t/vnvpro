@@ -31,8 +31,8 @@ const SESSION_TTL = 20 * 60;   // seconds
 // (2x the realtime $0.02/sec), so 6 coins/sec keeps the same margin as video@3.
 const DEFAULT_RATES = { video: 2.0, audio: 0.5, both: 2.5, record: 0.3, audio2: 1.0, both2: 3.5, edit: 6.0,
   // Xmax real cost: $6 / 3600 credits @ 1 credit/sec = $0.10/min ≈ 9 coins/min (0.15/sec) at break-even.
-  // Charged at 3x that → 0.45/sec video. xmaxboth / xmaxboth2 add the voice surcharge (+0.2 / +0.5).
-  xmax: 0.45, xmaxboth: 0.65, xmaxboth2: 0.95 };
+  // 0.5/sec video (~3.3x cost): Starter 900 = 30 min, Standard 1800 = 1 hr. +voice surcharge (+0.2 / +0.5).
+  xmax: 0.5, xmaxboth: 0.7, xmaxboth2: 1.0 };
 
 const DEFAULT_PACKAGES = [
   { id: 'pkg_starter',  coins: 900,  priceNaira: 16000,  priceUsd: 10,  label: 'Starter' },
