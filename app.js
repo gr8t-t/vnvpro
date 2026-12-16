@@ -5,7 +5,7 @@ let mode = 'video';
 let engine = 'v1';                 // 'v1' (Standard) | 'v2' (Premium)
 let v2Pitch = 0;                   // Voice 2.0 pitch shift (semitones), user-adjustable slider
 let selectedVoice = null;
-let videoModelId = 'lucy-2.5';     // Decart realtime model: 'lucy-2.5' (new, 1280x720) | 'lucy-2.1' (older)
+let videoModelId = 'xmax';     // active video provider. Only 'xmax' is shown in the tray now; Decart (lucy-2.5/lucy-2.1) + fal paths kept in code but their tray options were removed while Decart is down.
 let rvcWs = null;
 let v2HeartbeatInterval = null;
 let v1HeartbeatInterval = null;
@@ -176,7 +176,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Restore the user's last AI-model choice (defaults to Lucy 2.5)
   try {
     const savedModel = localStorage.getItem('vnv_video_model');
-    if (savedModel === 'lucy-2.1' || savedModel === 'lucy-2.5' || savedModel === 'fal' || savedModel === 'xmax') videoModelId = savedModel;
+    if (savedModel === 'xmax') videoModelId = savedModel;   // only Xmax is offered now; ignore stale lucy/fal selections
   } catch (_) {}
   const modelSel = document.getElementById('modelSelect');
   if (modelSel) modelSel.value = videoModelId;
@@ -2299,7 +2299,7 @@ async function loadPackagesAndWallets() {
   } catch (_) {}
 }
 
-const COINS_UNAVAILABLE = true; // set to false to re-enable coin purchases
+const COINS_UNAVAILABLE = false; // set to false to re-enable coin purchases
 
 function applyCoinsBanner() {
   const pb = document.getElementById('coinsPageBanner');
