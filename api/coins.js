@@ -29,7 +29,10 @@ const SESSION_TTL = 20 * 60;   // seconds
 
 // edit = Video Editor (async Lucy Edit): Decart bills $0.04/sec of output video
 // (2x the realtime $0.02/sec), so 6 coins/sec keeps the same margin as video@3.
-const DEFAULT_RATES = { video: 2.0, audio: 0.5, both: 2.5, record: 0.3, audio2: 1.0, both2: 3.5, edit: 6.0 };
+const DEFAULT_RATES = { video: 2.0, audio: 0.5, both: 2.5, record: 0.3, audio2: 1.0, both2: 3.5, edit: 6.0,
+  // Xmax video costs less to run than Decart, so it drains at its own lower rate.
+  // xmax = video only; xmaxboth / xmaxboth2 add the Voice 1.0 / 2.0 component (0.5 / 1.5).
+  xmax: 1.7, xmaxboth: 2.2, xmaxboth2: 3.2 };
 
 const DEFAULT_PACKAGES = [
   { id: 'pkg_starter',  coins: 900,  priceNaira: 16000,  priceUsd: 10,  label: 'Starter' },
@@ -283,6 +286,7 @@ export default async function handler(req, res) {
       let cost;
       if (studio) {
         if (mode === 'edit') cost = (rates.edit ?? 6.0) * seconds;
+        else if (mode === 'xmax' || mode === 'xmaxboth' || mode === 'xmaxboth2') cost = (rates.xmax ?? 1.7) * seconds;
         else if (mode === 'video' || mode === 'both' || mode === 'both2') cost = (rates.video ?? 2.0) * seconds;
         else cost = 0;   // audio / audio2 / record → free for Studio
       } else {

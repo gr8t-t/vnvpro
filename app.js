@@ -1282,7 +1282,7 @@ function startXmaxBilling() {
     secs += 1;
     const el = document.getElementById('billingSecs'); if (el) el.textContent = secs;
     if (counter) counter.style.display = 'block';
-    drainCoins(1, billMode());
+    drainCoins(1, xmaxBillMode());
   }, 1000);
 }
 
@@ -1971,6 +1971,13 @@ function billMode() {
   if (mode === 'video') return 'video';
   if (mode === 'both')  return engine === 'v2' ? 'both2' : 'both';
   return engine === 'v2' ? 'audio2' : 'audio';   // audio-only
+}
+
+// Xmax drains at its own (lower) video rate: 1.7/sec video-only,
+// + the voice component when running Video + Voice.
+function xmaxBillMode() {
+  if (mode === 'both') return engine === 'v2' ? 'xmaxboth2' : 'xmaxboth';
+  return 'xmax';   // video only
 }
 
 async function drainCoins(seconds, modeOverride) {
