@@ -30,9 +30,9 @@ const SESSION_TTL = 20 * 60;   // seconds
 // edit = Video Editor (async Lucy Edit): Decart bills $0.04/sec of output video
 // (2x the realtime $0.02/sec), so 6 coins/sec keeps the same margin as video@3.
 const DEFAULT_RATES = { video: 2.0, audio: 0.5, both: 2.5, record: 0.3, audio2: 1.0, both2: 3.5, edit: 6.0,
-  // Xmax video costs less to run than Decart, so it drains at its own lower rate.
-  // xmax = video only; xmaxboth / xmaxboth2 add the Voice 1.0 / 2.0 component (0.5 / 1.5).
-  xmax: 1.7, xmaxboth: 2.2, xmaxboth2: 3.2 };
+  // Xmax real cost: $6 / 3600 credits @ 1 credit/sec = $0.10/min ≈ 9 coins/min (0.15/sec) at break-even.
+  // Charged at 3x that → 0.45/sec video. xmaxboth / xmaxboth2 add the voice surcharge (+0.2 / +0.5).
+  xmax: 0.45, xmaxboth: 0.65, xmaxboth2: 0.95 };
 
 const DEFAULT_PACKAGES = [
   { id: 'pkg_starter',  coins: 900,  priceNaira: 16000,  priceUsd: 10,  label: 'Starter' },
