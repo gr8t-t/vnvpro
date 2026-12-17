@@ -97,7 +97,6 @@ let xmaxSDK = null;              // the loaded @xmaxai/web-sdk module
 let xmaxClient = null;
 let xmaxRealtime = null;         // realtime manager
 let xmaxLocalStream = null;      // SDK camera stream
-let xmaxInputView = null;        // SDK local preview view (in the input box)
 let xmaxBillTimer = null;        // wall-clock coin billing
 let xmaxConnected = false;
 let referenceFile = null;
@@ -186,12 +185,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   setMode('video');
   setEngine('v1');
 
-  // Full-screen pop-out of the AI output in a new tab
+  // Full screen of the AI output IN THIS TAB. It used to open a separate tab,
+  // which backgrounded this tab; browsers throttle background tabs, so the live
+  // stream froze. Staying in this tab keeps the stream running during fullscreen.
   const popoutBtn = document.getElementById('popoutBtn');
   if (popoutBtn) {
     popoutBtn.addEventListener('click', () => {
       if (!window.aiOutputStream) { showToast('Start a video stream first.', 'info'); return; }
-      window.open('output.html', '_blank');
+      const cv = document.getElementById('outputCanvas');
+      if (document.fullscreenElement) { document.exitFullscreen?.(); return; }
+      if (cv && cv.requestFullscreen) cv.requestFullscreen().catch(() => {});
+    });
+    document.addEventListener('fullscreenchange', () => {
+      const cv = document.getElementById('outputCanvas');
+      if (cv) cv.style.objectFit = (document.fullscreenElement === cv) ? 'contain' : 'cover';
     });
   }
 });
@@ -842,6 +849,63 @@ function setMode(m) {
   else stopEngineHealthPoll();
 
   updatePitchControlVisibility();
+
+  // Show the raw camera in the Input box straight away, before any stream
+  if (m === 'audio') stopCameraPreview();
+  else startCameraPreview();
+}
+
+// ─── CAMERA PREVIEW ────────────────────────────────────────────────────────────
+// The raw camera in the Input box. It only shows on this page: nothing is sent and no coins are used.
+// Xmax opens its own camera capture next to this one; the other models replace it while they stream.
+let cameraPreview = null;
+let cameraPreviewOpening = false;
+
+function cameraPreviewText(text) {
+  const el = document.querySelector('#inputPlaceholder span:last-child');
+  if (el) el.textContent = text;
+}
+
+async function startCameraPreview() {
+  const inputVideo = document.getElementById('inputVideo');
+  if (mode === 'audio' || cameraPreviewOpening || inputVideo.srcObject) return;
+  cameraPreviewOpening = true;
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' }, audio: false,
+    });
+  } catch (err) {
+    cameraPreviewText(err.name === 'NotAllowedError' ? 'Camera is blocked. Allow it in your browser, then reload the page.'
+      : err.name === 'NotFoundError' ? 'No camera found. Connect one, then reload the page.'
+      : 'Camera is not available. Close other apps that use it, then reload the page.');
+  }
+  cameraPreviewOpening = false;
+  if (!stream) return;
+  // The mode changed, or a stream put its own camera here, while we waited
+  if (mode === 'audio' || inputVideo.srcObject) { stream.getTracks().forEach(t => t.stop()); return; }
+  cameraPreview = stream;
+  stream.getVideoTracks()[0].addEventListener('ended', () => {
+    if (cameraPreview !== stream) return;
+    stopCameraPreview();
+    cameraPreviewText('Camera disconnected. Reload the page after connecting it.');
+  });
+  cameraPreviewText('Camera Input');
+  inputVideo.srcObject = stream;
+  inputVideo.style.display = 'block';
+  document.getElementById('inputPlaceholder').style.display = 'none';
+}
+
+function stopCameraPreview() {
+  if (!cameraPreview) return;
+  const stream = cameraPreview;
+  cameraPreview = null;
+  stream.getTracks().forEach(t => t.stop());
+  const inputVideo = document.getElementById('inputVideo');
+  if (inputVideo.srcObject !== stream) return;
+  inputVideo.srcObject = null;
+  inputVideo.style.display = 'none';
+  document.getElementById('inputPlaceholder').style.display = 'flex';
 }
 
 // ─── STREAM CONTROL ────────────────────────────────────────────────────────────
@@ -924,6 +988,7 @@ async function startStream() {
       voice2Api('v2_release').catch(() => {});
       voice2Api('v1_stop').catch(() => {});
     }
+    startCameraPreview();   // bring the camera back if the failed start had taken it
     showToast('Failed to start: ' + (err.message || err), 'error');
   }
 }
@@ -1022,6 +1087,7 @@ async function startVideoStream() {
   settingsApplied = false;
 
   // Camera
+  stopCameraPreview();
   const camStream = await navigator.mediaDevices.getUserMedia({
     video: { frameRate: { ideal: 30, min: 24 }, width: { ideal: 1920, min: 1280 }, height: { ideal: 1080, min: 720 }, facingMode: 'user' },
     audio: false,
@@ -1094,22 +1160,24 @@ function stopVideoStream() {
   falConnected = false;
   // Xmax teardown
   if (xmaxBillTimer) { clearInterval(xmaxBillTimer); xmaxBillTimer = null; }
-  if (xmaxInputView) { try { xmaxInputView.detach?.(); } catch (_) {} try { xmaxInputView.track = undefined; } catch (_) {} xmaxInputView = null; }
   if (xmaxRealtime) { try { xmaxRealtime.close?.(); } catch (_) {} xmaxRealtime = null; }
   xmaxClient = null; xmaxLocalStream = null; xmaxConnected = false;
   const inputVideo = document.getElementById('inputVideo');
-  if (inputVideo.srcObject) {
-    inputVideo.srcObject.getTracks().forEach(t => t.stop());
-    inputVideo.srcObject = null;
+  if (inputVideo.srcObject !== cameraPreview || !cameraPreview) {
+    if (inputVideo.srcObject) {
+      inputVideo.srcObject.getTracks().forEach(t => t.stop());
+      inputVideo.srcObject = null;
+    }
+    inputVideo.style.display = 'none';
+    document.getElementById('inputPlaceholder').style.display = 'flex';
   }
-  inputVideo.style.display = 'none';
-  document.getElementById('inputPlaceholder').style.display = 'flex';
   const outputVideo = document.getElementById('outputVideo');
   if (outputVideo) { outputVideo.srcObject = null; outputVideo.style.display = 'none'; }
   document.getElementById('outputPlaceholder').style.display = 'flex';
   window.aiOutputStream = null;
   settingsApplied = false;
   stopOutputMirror();
+  startCameraPreview();   // the camera stays visible after a stream ends
 }
 
 // ── fal.ai Lucy realtime (WebRTC) ────────────────────────────────────────────
@@ -1298,8 +1366,8 @@ async function startXmaxVideoStream() {
   const SDK = await import('https://esm.sh/@xmaxai/web-sdk@2.2.0');
   xmaxSDK = SDK;
   const { XmaxClient, XmaxConfiguration, XmaxEnvironment, RealtimeConfiguration, RealtimeModel,
-          RealtimeContext, RealtimeCamera, CameraPosition, RealtimeMicrophone, XmaxRealtimeVideoView,
-          VideoContentMode, supportedVideoFormats, defaultCameraVideoFormat } = SDK;
+          RealtimeContext, RealtimeCamera, CameraPosition, RealtimeMicrophone,
+          supportedVideoFormats, defaultCameraVideoFormat } = SDK;
 
   xmaxClient = new XmaxClient(new XmaxConfiguration({ apiKey: temporaryApiKey, environment: XmaxEnvironment.global }));
   xmaxRealtime = xmaxClient.createRealtimeManager(new RealtimeConfiguration({ model: RealtimeModel.x2_2 }));
@@ -1322,7 +1390,7 @@ async function startXmaxVideoStream() {
     console.log('[xmax] state', st, s && s.reason);
   }); } catch (_) {}
 
-  // 4) local camera (SDK), landscape for X2.2; preview in vnvpro's input box
+  // 4) local camera (SDK), landscape for X2.2
   const fmt = (supportedVideoFormats(xmaxRealtime.configuration.model).find(f => f.width > f.height))
     || defaultCameraVideoFormat(xmaxRealtime.configuration.model);
   xmaxLocalStream = await xmaxRealtime.createLocalCameraStream({
@@ -1330,12 +1398,7 @@ async function startXmaxVideoStream() {
     camera: RealtimeCamera.position(CameraPosition.front),
     microphone: RealtimeMicrophone.disabled,
   });
-  try {
-    xmaxInputView = new XmaxRealtimeVideoView({ videoContentMode: VideoContentMode.fill, isInteractionEnabled: false });
-    xmaxInputView.track = xmaxLocalStream.videoTrack;
-    xmaxInputView.attach(document.getElementById('inputVideoBox'));
-    document.getElementById('inputPlaceholder').style.display = 'none';
-  } catch (e) { console.log('[xmax] input preview failed', e); }
+  startCameraPreview();   // normally already showing; Xmax's own preview element stayed black
 
   // 5) reference image -> upload -> URL
   let referencePath = null;
@@ -1973,7 +2036,7 @@ function billMode() {
   return engine === 'v2' ? 'audio2' : 'audio';   // audio-only
 }
 
-// Xmax drains at its own (lower) video rate: 1.7/sec video-only,
+// Xmax drains at its own (lower) video rate: 0.5/sec video-only,
 // + the voice component when running Video + Voice.
 function xmaxBillMode() {
   if (mode === 'both') return engine === 'v2' ? 'xmaxboth2' : 'xmaxboth';
