@@ -99,6 +99,10 @@ let xmaxRealtime = null;         // realtime manager
 let xmaxLocalStream = null;      // SDK camera stream
 let xmaxBillTimer = null;        // wall-clock coin billing
 let xmaxConnected = false;
+let xmaxReconnecting = false;    // true while auto-recovering from a dropped session
+let xmaxReconnectAttempts = 0;   // consecutive recoveries before a healthy stretch clears it
+let xmaxHealthyTimer = null;     // after 30s of a live stream, resets the attempt counter
+const XMAX_MAX_RECONNECTS = 3;   // give up (and tell the user) after this many failed recoveries
 let referenceFile = null;
 let backgroundFile = null;       // optional uploaded background (composited behind the avatar)
 let bgRemovalMod = null;         // lazy-loaded @imgly/background-removal module
@@ -1160,6 +1164,8 @@ function stopVideoStream() {
   falConnected = false;
   // Xmax teardown
   if (xmaxBillTimer) { clearInterval(xmaxBillTimer); xmaxBillTimer = null; }
+  if (xmaxHealthyTimer) { clearTimeout(xmaxHealthyTimer); xmaxHealthyTimer = null; }
+  xmaxReconnecting = false; xmaxReconnectAttempts = 0;
   if (xmaxRealtime) { try { xmaxRealtime.close?.(); } catch (_) {} xmaxRealtime = null; }
   xmaxClient = null; xmaxLocalStream = null; xmaxConnected = false;
   const inputVideo = document.getElementById('inputVideo');
@@ -1383,11 +1389,16 @@ async function startXmaxVideoStream() {
     window.aiOutputStream = stream;
     outputVideo.style.display = 'block';
     startOutputMirror();
+    // A live output means we recovered: after 30s of health, forget earlier drop attempts.
+    if (xmaxHealthyTimer) clearTimeout(xmaxHealthyTimer);
+    xmaxHealthyTimer = setTimeout(() => { xmaxReconnectAttempts = 0; }, 30000);
+    try { tracks.videoTrack.addEventListener('ended', () => handleXmaxDrop('track-ended')); } catch (_) {}
     console.log('[xmax] remote track attached');
   });
   try { xmaxRealtime.setStateListener && xmaxRealtime.setStateListener((s) => {
     const st = s && (s.state !== undefined ? s.state : s);
     console.log('[xmax] state', st, s && s.reason);
+    if (xmaxStateIsDown(st)) handleXmaxDrop('state:' + st);
   }); } catch (_) {}
 
   // 4) local camera (SDK), landscape for X2.2
@@ -1423,6 +1434,49 @@ async function startXmaxVideoStream() {
   settingsApplied = true;
   startXmaxBilling();
   console.log('[xmax] generation started');
+}
+
+// A dropped Xmax session shows as a dead/black output. Catch it, STOP billing at once
+// (never charge for a black screen), then re-mint the token and reconnect automatically.
+function xmaxStateIsDown(st) {
+  const s = String(st == null ? '' : st).toLowerCase();
+  if (s.includes('connecting') || s === 'connected' || s.includes('reconnect')) return false;
+  return s.includes('disconn') || s.includes('fail') || s.includes('clos') || s.includes('error') || s.includes('end');
+}
+
+async function handleXmaxDrop(reason) {
+  if (!isStreaming) return;      // user stopped - let the normal teardown run
+  if (!xmaxConnected) return;    // this drop is already being handled
+  if (xmaxReconnecting) return;  // a recovery is already in flight
+  console.log('[xmax] dropped:', reason);
+  xmaxConnected = false;
+  xmaxReconnecting = true;
+  // Stop charging immediately - the output is dead until we recover.
+  if (xmaxBillTimer) { clearInterval(xmaxBillTimer); xmaxBillTimer = null; }
+  if (xmaxHealthyTimer) { clearTimeout(xmaxHealthyTimer); xmaxHealthyTimer = null; }
+
+  xmaxReconnectAttempts += 1;
+  if (xmaxReconnectAttempts > XMAX_MAX_RECONNECTS) {
+    showToast('The Xmax session keeps dropping. Please press Stop and start again, or check the connection.', 'error', 8000);
+    xmaxReconnecting = false;
+    return;
+  }
+
+  showToast('Connection dropped - reconnecting...', 'info', 4000);
+  try { xmaxRealtime && xmaxRealtime.close && xmaxRealtime.close(); } catch (_) {}
+  xmaxRealtime = null; xmaxClient = null; xmaxLocalStream = null;
+
+  await new Promise(r => setTimeout(r, 1500 * xmaxReconnectAttempts));  // back off a bit more each try
+  if (!isStreaming) { xmaxReconnecting = false; return; }               // user stopped during the wait
+
+  try {
+    await startXmaxVideoStream();  // re-mints token, reconnects, restarts generation + billing
+    xmaxReconnecting = false;
+  } catch (e) {
+    console.log('[xmax] reconnect failed', e);
+    xmaxReconnecting = false;
+    handleXmaxDrop('reconnect-failed');  // try again, up to the attempt cap
+  }
 }
 
 // ── AI-output canvas mirror (for OBS) ────────────────────────────────────────
