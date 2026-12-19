@@ -103,6 +103,8 @@ let xmaxReconnecting = false;    // true while auto-recovering from a dropped se
 let xmaxReconnectAttempts = 0;   // consecutive recoveries before a healthy stretch clears it
 let xmaxHealthyTimer = null;     // after 30s of a live stream, resets the attempt counter
 const XMAX_MAX_RECONNECTS = 3;   // give up (and tell the user) after this many failed recoveries
+let keepAliveCtx = null;         // inaudible WebAudio tone: keeps a backgrounded tab un-throttled
+let keepAliveOsc = null;         // so Xmax's 10s heartbeat never starves while you're in OBS
 let referenceFile = null;
 let backgroundFile = null;       // optional uploaded background (composited behind the avatar)
 let bgRemovalMod = null;         // lazy-loaded @imgly/background-removal module
@@ -1163,6 +1165,7 @@ function stopVideoStream() {
   if (falConn) { try { falConn.close?.(); } catch (_) {} falConn = null; }
   falConnected = false;
   // Xmax teardown
+  stopKeepAlive();
   if (xmaxBillTimer) { clearInterval(xmaxBillTimer); xmaxBillTimer = null; }
   if (xmaxHealthyTimer) { clearTimeout(xmaxHealthyTimer); xmaxHealthyTimer = null; }
   xmaxReconnecting = false; xmaxReconnectAttempts = 0;
@@ -1433,6 +1436,7 @@ async function startXmaxVideoStream() {
   await xmaxRealtime.startGeneration({ localStream: xmaxLocalStream, context });
   settingsApplied = true;
   startXmaxBilling();
+  startKeepAlive();
   console.log('[xmax] generation started');
 }
 
@@ -1477,6 +1481,38 @@ async function handleXmaxDrop(reason) {
     xmaxReconnecting = false;
     handleXmaxDrop('reconnect-failed');  // try again, up to the attempt cap
   }
+}
+
+// Keep-alive: a hidden/minimized tab has its timers throttled, which starves Xmax's 10s
+// heartbeat and drops the session (black screen). A tab that is playing audio is exempt
+// from that throttling, so while streaming we emit an ultra-low 20Hz tone at tiny volume -
+// inaudible on normal gear, but enough for the browser to keep this tab fully alive.
+function startKeepAlive() {
+  try {
+    if (!keepAliveCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      keepAliveCtx = new AC();
+      const osc = keepAliveCtx.createOscillator();
+      const gain = keepAliveCtx.createGain();
+      osc.frequency.value = 20;    // bottom of human hearing - effectively silent
+      gain.gain.value = 0.03;      // ~ -30 dB: the browser still counts the tab as "audible"
+      osc.connect(gain).connect(keepAliveCtx.destination);
+      osc.start();
+      keepAliveOsc = osc;
+    }
+    keepAliveCtx.resume && keepAliveCtx.resume().catch(() => {});
+    // if the autoplay policy suspended it, resume on the next user interaction
+    document.addEventListener('pointerdown', () => {
+      keepAliveCtx && keepAliveCtx.resume && keepAliveCtx.resume().catch(() => {});
+    }, { once: true });
+  } catch (_) {}
+}
+
+function stopKeepAlive() {
+  try { keepAliveOsc && keepAliveOsc.stop(); } catch (_) {}
+  try { keepAliveCtx && keepAliveCtx.close(); } catch (_) {}
+  keepAliveOsc = null; keepAliveCtx = null;
 }
 
 // ── AI-output canvas mirror (for OBS) ────────────────────────────────────────
