@@ -434,6 +434,14 @@
       50% { opacity: 0.4; }
     }
 
+    @keyframes vnvspin { to { transform: rotate(360deg); } }
+    .vnv-spinner {
+      width: 42px; height: 42px; border-radius: 50%;
+      border: 3px solid var(--border);
+      border-top-color: var(--accent);
+      animation: vnvspin 0.9s linear infinite;
+    }
+
     .status-text {
       font-size: 13px;
       font-weight: 600;
@@ -695,7 +703,9 @@
           <label for="modelSelect" style="font-size:13px; font-weight:600; color:var(--text2);">AI Model</label>
           <select id="modelSelect" class="form-input" style="max-width:190px; font-weight:600;" onchange="setVideoModel(this.value)" title="Xmax X2.2 — real-time AI video. Pick before you press Start.">
             <option value="xmax">Xmax (X2.2)</option>
+            <option value="vnvmodel">vnvmodel</option>
           </select>
+          <span id="vnvModelState" role="status" style="font-size:12px; color:var(--text2);"></span>
         </span>
       </div>
 
@@ -710,19 +720,7 @@
               <button class="btn btn-ghost btn-sm" style="font-size:10px; padding:3px 8px; margin-top:6px;" onclick="openStudioGuide()">Get / open the Voice app</button>
             </div>
           </div>
-          <div class="panel-header" id="engineHeader">Voice Engine</div>
-          <div id="engineToggleRow" style="padding:12px; border-bottom:1px solid var(--border); display:flex; gap:8px;">
-            <button type="button" id="engineV1Btn" class="btn btn-sm" style="flex:1;" onclick="setEngine('v1')">Voice 1.0</button>
-            <button type="button" id="engineV2Btn" class="btn btn-sm" style="flex:1;" onclick="setEngine('v2')">Voice 2.0 ✦</button>
-          </div>
-          <div id="engineStatus" style="padding:6px 12px 2px; font-size:10px; display:flex; gap:14px; color:var(--text2); border-bottom:1px solid var(--border);">
-            <span id="engStatusV1">Voice 1.0: checking…</span>
-            <span id="engStatusV2">Voice 2.0: checking…</span>
-          </div>
-          <div id="engineHint" style="padding:8px 12px; font-size:11px; color:var(--text2); border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:8px;">
-            <span id="engineHintText">Standard — powered by our server. Always available.</span>
-            <button id="v2GuideBtn" class="btn btn-ghost btn-sm" style="display:none; font-size:10px; white-space:nowrap; padding:3px 9px;" onclick="openV2Guide()">Setup Guide</button>
-          </div>
+          <!-- single voice mode: engine toggle removed (one unlabeled path, served by the cloud engine) -->
           <div id="pitchControl" style="display:none; padding:10px 12px; border-bottom:1px solid var(--border);">
             <label class="control-label" id="pitchLabel" style="font-size:11px; color:var(--text2);">Voice Pitch: 0</label>
             <input type="range" id="pitchSlider" min="-12" max="12" value="0" step="1" style="width:100%;">
@@ -1097,72 +1095,15 @@
     </div>
   </div>
 
-  <!-- Voice 2.0 Setup Guide Modal -->
-  <div class="modal-overlay hidden" id="v2GuideModal">
-    <div class="modal" style="max-width:480px;">
-      <div class="modal-header">
-        <span class="modal-title">Voice 2.0 ✦ Setup Guide</span>
-        <button class="modal-close" onclick="closeV2Guide()">✕</button>
-      </div>
-      <div style="padding:4px 16px 16px;">
-        <p style="font-size:13px; color:var(--text2); margin-bottom:18px; line-height:1.6;">
-          Voice 2.0 uses <strong style="color:var(--text);">w-okada</strong> — a free app that runs AI voice conversion directly on <em>your</em> GPU with ultra-low latency. One-time setup, then it's one click each time.
-        </p>
-
-        <!-- Step 1 -->
-        <div style="display:flex; gap:12px; margin-bottom:16px;">
-          <div style="min-width:28px; height:28px; border-radius:50%; background:var(--accent); display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:700; color:#fff; flex-shrink:0;">1</div>
-          <div>
-            <div style="font-size:13px; font-weight:600; color:var(--text); margin-bottom:4px;">Download w-okada Voice Changer</div>
-            <div style="font-size:12px; color:var(--text2); margin-bottom:8px; line-height:1.5;">Free, open-source. Click the link, find the latest Windows release (.zip), download and extract it.</div>
-            <a href="https://github.com/w-okada/voice-changer/releases" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="font-size:11px;">github.com/w-okada — Releases</a>
-          </div>
-        </div>
-
-        <!-- Step 2 -->
-        <div style="display:flex; gap:12px; margin-bottom:16px;">
-          <div style="min-width:28px; height:28px; border-radius:50%; background:var(--accent); display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:700; color:#fff; flex-shrink:0;">2</div>
-          <div>
-            <div style="font-size:13px; font-weight:600; color:var(--text); margin-bottom:4px;">Download VB-Cable (free virtual mic driver)</div>
-            <div style="font-size:12px; color:var(--text2); margin-bottom:8px; line-height:1.5;">This creates a virtual microphone on your PC so your converted voice goes to your calls — not your raw voice.</div>
-            <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="font-size:11px;">vb-audio.com/Cable</a>
-          </div>
-        </div>
-
-        <!-- Step 3 -->
-        <div style="display:flex; gap:12px; margin-bottom:16px;">
-          <div style="min-width:28px; height:28px; border-radius:50%; background:var(--accent); display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:700; color:#fff; flex-shrink:0;">3</div>
-          <div>
-            <div style="font-size:13px; font-weight:600; color:var(--text); margin-bottom:4px;">Configure w-okada</div>
-            <div style="font-size:12px; color:var(--text2); line-height:1.6;">
-              Open w-okada, then set:<br>
-              <span style="color:var(--text);">Input →</span> Your real microphone<br>
-              <span style="color:var(--text);">Output →</span> <strong>CABLE Input (VB-Audio Virtual Cable)</strong><br>
-              Load a voice model and press <strong>Start</strong>.
-            </div>
-          </div>
-        </div>
-
-        <!-- Step 4 -->
-        <div style="display:flex; gap:12px; margin-bottom:18px;">
-          <div style="min-width:28px; height:28px; border-radius:50%; background:var(--accent); display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:700; color:#fff; flex-shrink:0;">4</div>
-          <div>
-            <div style="font-size:13px; font-weight:600; color:var(--text); margin-bottom:4px;">Select VB-Cable as your microphone</div>
-            <div style="font-size:12px; color:var(--text2); line-height:1.6;">
-              In your browser (or Discord / Zoom / OBS),<br>
-              pick <strong style="color:var(--text);">"CABLE Output (VB-Audio Virtual Cable)"</strong> as the microphone.<br>
-              Everyone will now hear your w-okada converted voice!
-            </div>
-          </div>
-        </div>
-
-        <!-- GPU note -->
-        <div style="background:rgba(255,170,0,0.08); border:1px solid rgba(255,170,0,0.3); border-radius:8px; padding:12px; font-size:12px; color:var(--text2); margin-bottom:16px; line-height:1.6;">
-          <strong style="color:#ffaa00;">GPU Required:</strong> Voice 2.0 needs a dedicated graphics card for real-time AI processing. Works best with NVIDIA GTX 1060 / AMD RX 580 or better. Integrated graphics won't work.
-        </div>
-
-        <button class="btn btn-primary w-full" onclick="closeV2Guide()">Got it — I'm all set!</button>
-        <button class="btn btn-ghost btn-sm w-full" style="margin-top:8px;" onclick="setEngine('v1'); closeV2Guide();">Use Voice 1.0 instead (no download needed)</button>
+  <!-- Voice engine warming overlay (on-demand cloud cold start) -->
+  <div class="modal-overlay hidden" id="voiceWarmModal">
+    <div class="modal" style="max-width:420px;">
+      <div style="padding:30px 24px; text-align:center;">
+        <div class="vnv-spinner" style="margin:0 auto 20px;"></div>
+        <div style="font-size:16px; font-weight:600; color:var(--text); margin-bottom:8px;">Starting the voice engine</div>
+        <div id="voiceWarmMsg" style="font-size:13px; color:var(--text2); line-height:1.6;">About 2–3 minutes the first time, then it's instant for everyone. Hang tight…</div>
+        <div id="voiceWarmElapsed" style="font-size:11px; color:var(--text2); margin-top:14px;">&nbsp;</div>
+        <button class="btn btn-ghost btn-sm" style="margin-top:20px;" onclick="cancelVoiceWarm()">Cancel</button>
       </div>
     </div>
   </div>

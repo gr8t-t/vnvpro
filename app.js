@@ -2,7 +2,7 @@
 
 // ─── STATE ────────────────────────────────────────────────────────────────────
 let mode = 'video';
-let engine = 'v1';                 // 'v1' (Standard) | 'v2' (Premium)
+let engine = 'v2';                 // single voice mode — always the w-okada (/v2) path; 'v1' (RVC /ws) kept dormant
 let v2Pitch = 0;                   // Voice 2.0 pitch shift (semitones), user-adjustable slider
 let selectedVoice = null;
 let videoModelId = 'xmax';     // active video provider. Only 'xmax' is shown in the tray now; Decart (lucy-2.5/lucy-2.1) + fal paths kept in code but their tray options were removed while Decart is down.
@@ -105,6 +105,10 @@ let xmaxHealthyTimer = null;     // after 30s of a live stream, resets the attem
 const XMAX_MAX_RECONNECTS = 3;   // give up (and tell the user) after this many failed recoveries
 let keepAliveCtx = null;         // inaudible WebAudio tone: keeps a backgrounded tab un-throttled
 let keepAliveOsc = null;         // so Xmax's 10s heartbeat never starves while you're in OBS
+// vnvmodel (our own model on our own GPU pod, selected as "vnvmodel" in the model tray)
+let vnvModel = null;             // the live stream (VnvModel from /vnvmodel.js)
+let vnvPod = null;               // starts the pod and reports its state (VnvPod from /vnvmodel.js)
+let vnvModelBillTimer = null;    // wall-clock coin billing
 let referenceFile = null;
 let backgroundFile = null;       // optional uploaded background (composited behind the avatar)
 let bgRemovalMod = null;         // lazy-loaded @imgly/background-removal module
@@ -181,7 +185,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Restore the user's last AI-model choice (defaults to Lucy 2.5)
   try {
     const savedModel = localStorage.getItem('vnv_video_model');
-    if (savedModel === 'xmax') videoModelId = savedModel;   // only Xmax is offered now; ignore stale lucy/fal selections
+    if (savedModel === 'xmax' || savedModel === 'vnvmodel') videoModelId = savedModel;   // only Xmax is offered now; ignore stale lucy/fal selections
   } catch (_) {}
   const modelSel = document.getElementById('modelSelect');
   if (modelSel) modelSel.value = videoModelId;
@@ -768,13 +772,17 @@ function playPreview(e, id) {
 // Locked in at connect() time, so it can only change before Start; the whole
 // mode-selector row (which holds this dropdown) is greyed while streaming.
 function setVideoModel(v) {
-  videoModelId = (v === 'lucy-2.1' || v === 'fal' || v === 'xmax') ? v : 'lucy-2.5';
+  videoModelId = (v === 'lucy-2.1' || v === 'fal' || v === 'xmax' || v === 'vnvmodel') ? v : 'lucy-2.5';
   try { localStorage.setItem('vnv_video_model', videoModelId); } catch (_) {}
   applyModelEnhanceDefault();
+  // Picking vnvmodel starts its pod. Picking another model stops asking; the pod then stops by itself.
+  if (isVnvModelProvider()) wakeVnvModel();
+  else if (vnvPod) { vnvPod.ignore(); showVnvModelState(''); }
 }
 // True when the model tray is set to run Lucy through fal.ai instead of Decart.
 function isFalProvider() { return videoModelId === 'fal'; }
 function isXmaxProvider() { return videoModelId === 'xmax'; }
+function isVnvModelProvider() { return videoModelId === 'vnvmodel'; }
 const FAL_MODEL_ID = 'decart/lucy-2-5/realtime';
 
 // Lucy 2.5 renders at a higher resolution, and the Enhance pass on that output
@@ -925,37 +933,36 @@ async function startStream() {
     return;
   }
 
+  // vnvmodel: its pod must be on and free before anything else starts (wakes it if it is off).
+  if (!setupActive && mode !== 'audio' && isVnvModelProvider() && !(await vnvModelReady())) return;
+
   if ((mode === 'audio' || mode === 'both') && !selectedVoice) {
     showToast('Please select a voice first.', 'error');
     return;
   }
 
-  if ((mode === 'audio' || mode === 'both') && !rvcServerUrl) {
-    showToast('Voice server URL not configured. Contact support.', 'error');
-    return;
-  }
-
-  if ((mode === 'audio' || mode === 'both') && !enginesOnline[engine]) {
-    showToast(`Voice ${engine === 'v2' ? '2.0' : '1.0'} is offline right now. Please try again in a moment.`, 'error', 5000);
-    return;
-  }
-
-  // Voice-engine gating (only for voice modes)
+  // Ensure the voice engine is reachable before anything else.
+  // Studio = the user's own local engine (must be running). Otherwise spin up / reuse
+  // the on-demand cloud engine — this shows a "warming up" screen on a cold start.
   if (mode === 'audio' || mode === 'both') {
-    if (engine === 'v1') {
-      const allowed = await checkV1Cap();
-      if (!allowed) {
-        showToast('High demand right now — please wait a moment and try again, or switch to Voice 2.0.', 'error', 5000);
-        return;
-      }
-    } else { // Voice 2.0 — single w-okada engine: needs a slot + must claim the slot
-      if (selectedVoice.wokadaSlot === null || selectedVoice.wokadaSlot === undefined) {
-        showToast('This voice isn\'t available on Voice 2.0 yet. Pick another or use Voice 1.0.', 'error', 5000);
-        return;
-      }
-      const got = await acquireVoice2();
-      if (!got) { showToast('Voice 2.0 is in use right now — please try again shortly.', 'info', 5000); return; }
+    const startBtn = document.getElementById('startBtn');
+    if (startBtn) startBtn.disabled = true;   // guard against a double-start during warm-up
+    if (studioMode) {
+      rvcServerUrl = LOCAL_VOICE_URL;
+    } else {
+      const url = await ensureVoiceEngine();   // may show the warming overlay (~2-3 min cold start)
+      if (!url) { if (startBtn) startBtn.disabled = false; return; }   // cancelled / no GPU / timeout (toast already shown)
     }
+    if (!rvcServerUrl) { if (startBtn) startBtn.disabled = false; showToast('Voice engine not reachable. Please try again.', 'error', 5000); return; }
+
+    // This voice must exist on the engine, then claim the single live slot (one performer at a time)
+    if (selectedVoice.wokadaSlot === null || selectedVoice.wokadaSlot === undefined) {
+      if (startBtn) startBtn.disabled = false;
+      showToast('This voice isn\'t ready yet — please pick another.', 'error', 5000);
+      return;
+    }
+    const got = await acquireVoice2();
+    if (!got) { if (startBtn) startBtn.disabled = false; showToast('The voice engine is in use right now — please try again shortly.', 'info', 5000); return; }
   }
 
   setStatus('Connecting...', false);
@@ -984,15 +991,17 @@ async function startStream() {
     lastBilledSeconds = 0;
     audioBillingSeconds = 0;
 
-    // Keep the Voice 2.0 slot held, or count this as an active Voice 1.0 stream
-    if (mode === 'audio' || mode === 'both') startEngineHeartbeat();
+    // Hold the live voice slot, and keep the on-demand cloud pod alive while streaming
+    if (mode === 'audio' || mode === 'both') { startEngineHeartbeat(); startVoiceBeat(); }
   } catch (err) {
     setStatus('IDLE', false);
     document.getElementById('startBtn').disabled = false;
-    // release any slot we grabbed before the failure
+    if (isVnvModelProvider() && !setupActive) stopVideoStream();   // camera off, and free the one GPU place
+    // release any slot we grabbed before the failure, and let the cloud pod go idle
     if (mode === 'audio' || mode === 'both') {
       voice2Api('v2_release').catch(() => {});
       voice2Api('v1_stop').catch(() => {});
+      if (!studioMode) vnvVoiceApi('stop').catch(() => {});
     }
     startCameraPreview();   // bring the camera back if the failed start had taken it
     showToast('Failed to start: ' + (err.message || err), 'error');
@@ -1004,8 +1013,9 @@ function stopStream() {
   updateVoiceMatchVisibility();
   stopSetupWatermark();
 
-  // Release the voice engine slot / stop the active-stream count
+  // Release the voice engine slot / stop the active-stream count, and let the cloud pod go idle
   stopEngineHeartbeat();
+  stopVoiceBeat();
 
   // Stop audio billing
   if (audioBillingInterval) {
@@ -1081,7 +1091,7 @@ async function startVideoStream() {
   if (isXmaxProvider()) { settingsApplied = false; await startXmaxVideoStream(); return; }
 
   // Ensure the Decart API key is loaded (fal.ai uses its own server-minted token instead).
-  if (!isFalProvider() && !decartApiKey) {
+  if (!isFalProvider() && !isVnvModelProvider() && !decartApiKey) {
     const ok = await keyLoadPromise;
     if (!ok) {
       keyLoadPromise = fetchApiKey(currentEmail);
@@ -1112,6 +1122,9 @@ async function startVideoStream() {
 
   // fal.ai provider: run Lucy through fal's WebRTC instead of the Decart SDK.
   if (isFalProvider()) { await startFalVideoStream(camStream, outputVideo); return; }
+
+  // vnvmodel: our own GPU pod.
+  if (isVnvModelProvider()) { await startVnvModelStream(camStream, outputVideo); return; }
 
   // Load the proven Decart SDK (same as the original working project)
   const { createDecartClient, models } = await import('https://esm.sh/@decartai/sdk');
@@ -1164,6 +1177,9 @@ function stopVideoStream() {
   if (falPc) { try { falPc.close(); } catch (_) {} falPc = null; }
   if (falConn) { try { falConn.close?.(); } catch (_) {} falConn = null; }
   falConnected = false;
+  // vnvmodel teardown (the pod stops by itself after 5 minutes without a stream)
+  if (vnvModelBillTimer) { clearInterval(vnvModelBillTimer); vnvModelBillTimer = null; }
+  if (vnvModel) { try { vnvModel.stop(); } catch (_) {} vnvModel = null; if (vnvPod) vnvPod.watch(); }
   // Xmax teardown
   stopKeepAlive();
   if (xmaxBillTimer) { clearInterval(xmaxBillTimer); xmaxBillTimer = null; }
@@ -1515,6 +1531,65 @@ function stopKeepAlive() {
   keepAliveOsc = null; keepAliveCtx = null;
 }
 
+// ── vnvmodel ────────────────────────────────────────────────────
+// Our own model on our own Runpod pod. /vnvmodel.js does the work; /api/vnvmodel holds the keys and
+// starts the pod. Runpod stops the pod 5 minutes after the last stream, even if this page is closed.
+function showVnvModelState(text) {
+  const el = document.getElementById('vnvModelState');
+  if (el) el.textContent = text;
+}
+
+async function getVnvPod() {
+  if (!vnvPod) {
+    const { VnvPod } = await import('/vnvmodel.js');
+    vnvPod = vnvPod || new VnvPod({ email: currentEmail, onState: (state, text) => { if (isVnvModelProvider()) showVnvModelState(text); } });
+  }
+  return vnvPod;
+}
+
+async function wakeVnvModel() {
+  if (setupActive) return 'off';   // Setup Mode is free: never start a paid pod for it
+  showVnvModelState('Checking...');
+  try { return await (await getVnvPod()).wake(); }
+  catch (_) { showVnvModelState('Could not check. Choose it again'); return 'error'; }
+}
+
+async function vnvModelReady() {
+  const state = await wakeVnvModel();
+  if (state === 'ready') return true;
+  showToast(state === 'starting' ? 'vnvmodel is starting. Press Start when it says Ready.'
+    : state === 'busy' ? 'vnvmodel is in use right now. Please try again shortly, or choose Xmax.'
+    : state === 'no_gpu' ? 'Waiting for a free GPU. Press Start when it says Ready, or choose Xmax.'
+    : 'vnvmodel is not available right now. Please choose Xmax.', 'info', 6000);
+  return false;
+}
+
+async function startVnvModelStream(camStream, outputVideo) {
+  const { VnvModel } = await import('/vnvmodel.js');
+  vnvModel = new VnvModel({
+    email: currentEmail,
+    onEnd: (message) => { showToast(message, 'error', 6000); if (isStreaming) stopStream(); },
+  });
+  const stream = await vnvModel.start({ camera: camStream, photo: referenceFile });   // resolves on the first AI picture
+  outputVideo.srcObject = stream;
+  document.getElementById('outputPlaceholder').style.display = 'none';
+  window.aiOutputStream = stream;
+  outputVideo.style.display = 'block';
+  startOutputMirror();
+  settingsApplied = true;
+  if (vnvPod) { vnvPod.ignore(); showVnvModelState('Live'); }
+  // Coins drain only from the first AI picture.
+  lastBilledSeconds = 0;
+  let secs = 0;
+  vnvModelBillTimer = setInterval(() => {
+    if (!isStreaming) return;
+    secs += 1;
+    const el = document.getElementById('billingSecs'); if (el) el.textContent = secs;
+    const counter = document.getElementById('billingCounter'); if (counter) counter.style.display = 'block';
+    drainCoins(1, billMode());
+  }, 1000);
+}
+
 // ── AI-output canvas mirror (for OBS) ────────────────────────────────────────
 // OBS Window Capture can't grab the browser's hardware <video> surface — it comes
 // through BLACK. So we draw the AI output onto a <canvas>, which OBS captures
@@ -1693,6 +1768,17 @@ async function buildReferenceImage() {
 }
 
 async function applyVideoSettings(initial) {
+  // vnvmodel: only the reference photo matters (no prompt). Swapping it pauses the picture for a few seconds.
+  if (isVnvModelProvider()) {
+    if (!vnvModel) { if (!initial) showToast('Start streaming first.', 'info'); return; }
+    if (initial) { settingsApplied = true; return; }
+    try {
+      await vnvModel.setPhoto(referenceFile);
+      settingsApplied = true;
+      showToast('Settings applied.', 'success');
+    } catch (err) { showToast(err.message || 'Could not change the photo.', 'error', 6000); stopStream(); }
+    return;
+  }
   // Xmax: re-run generation with the new prompt / reference (updates live, no reconnect).
   if (isXmaxProvider()) {
     if (!xmaxRealtime || !xmaxConnected || !xmaxSDK) { if (!initial) showToast('Start streaming first.', 'info'); return; }
@@ -1814,12 +1900,12 @@ const V2_CHUNK = 8000;    // 0.5s @ 16k per request
 async function startV2Pipeline(voice) {
   const base = rvcServerUrl.replace(/\/$/, '');
   if (voice.wokadaSlot === null || voice.wokadaSlot === undefined) {
-    throw new Error('This voice is not set up for Voice 2.0 yet.');
+    throw new Error('This voice isn\'t ready yet. Please pick another.');
   }
   const slotRes = await fetch(`${base}/v2/set_slot?slot=${voice.wokadaSlot}`, {
     method: 'POST', headers: { 'ngrok-skip-browser-warning': 'true' }
   }).catch(() => null);
-  if (!slotRes || !slotRes.ok) throw new Error('Voice 2.0 engine not reachable. Try again.');
+  if (!slotRes || !slotRes.ok) throw new Error('Voice engine not reachable. Try again.');
 
   // Start at the current pitch-slider value
   try {
@@ -1840,7 +1926,7 @@ async function startV2Pipeline(voice) {
   const gate = makeNoiseGate(V2_RATE);
 
   const statusEl = document.getElementById('voiceStatusText');
-  if (statusEl) statusEl.textContent = `Voice 2.0 active: ${voice.name}`;
+  if (statusEl) statusEl.textContent = `Voice active: ${voice.name}`;
 
   let acc = new Float32Array(0);
   let sentSamples = 0;          // cumulative ts (monotonic, for ordering + stitching)
@@ -2126,7 +2212,7 @@ function billMode() {
   return engine === 'v2' ? 'audio2' : 'audio';   // audio-only
 }
 
-// Xmax drains at its own (lower) video rate: 0.5/sec video-only,
+// Xmax drains at its own (lower) video rate: 1.7/sec video-only,
 // + the voice component when running Video + Voice.
 function xmaxBillMode() {
   if (mode === 'both') return engine === 'v2' ? 'xmaxboth2' : 'xmaxboth';
@@ -2152,24 +2238,86 @@ async function drainCoins(seconds, modeOverride) {
   } catch (_) {}
 }
 
-// ─── VOICE ENGINE (1.0 vs 2.0, slot + waitlist) ────────────────────────────────
-function setEngine(e) {
-  if (isStreaming) { showToast('Stop streaming before switching engines.', 'error'); return; }
-  if (studioMode) e = 'v2';   // Studio users run their own engine — Voice 2.0 only
-  engine = e;
-  const v1 = document.getElementById('engineV1Btn');
-  const v2 = document.getElementById('engineV2Btn');
-  const hintText = document.getElementById('engineHintText');
-  const guideBtn = document.getElementById('v2GuideBtn');
-  v1.classList.toggle('btn-primary', e === 'v1');
-  v1.classList.toggle('btn-secondary', e !== 'v1');
-  v2.classList.toggle('btn-primary', e === 'v2');
-  v2.classList.toggle('btn-secondary', e !== 'v2');
-  if (hintText) hintText.textContent = e === 'v2'
-    ? 'Premium — smoother, more natural voice. One person at a time; costs more coins.'
-    : 'Standard — always available.';
-  if (guideBtn) guideBtn.style.display = 'none';   // Voice 2.0 is server-side now; no user setup
+// ─── VOICE ENGINE (single mode) ────────────────────────────────────────────────
+function setEngine(_e) {
+  // Single voice mode: there is only one engine (the cloud w-okada path). Kept as a
+  // no-op shim so any lingering callers (Studio toggle, etc.) don't break.
+  engine = 'v2';
   updatePitchControlVisibility();
+}
+
+// ─── ON-DEMAND CLOUD VOICE ENGINE ──────────────────────────────────────────────
+// The shared voice engine runs on a Runpod GPU spun up on demand and auto-stopped
+// when idle (api/vnvvoice.js). wake/status return the pod URL once its engine answers;
+// beat keeps it alive while streaming; stop begins the idle countdown. Studio users
+// skip all this — they run the engine on their own machine (LOCAL_VOICE_URL).
+let voiceWarmCancelled = false;
+let voiceBeatInterval = null;
+
+async function vnvVoiceApi(action) {
+  try {
+    const res = await fetch('/api/vnvvoice', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, email: currentEmail })
+    });
+    return await res.json();
+  } catch (_) { return { error: 'network' }; }
+}
+
+function showVoiceWarm() {
+  voiceWarmCancelled = false;
+  const el = document.getElementById('voiceWarmElapsed');
+  if (el) el.textContent = '\u00a0';
+  document.getElementById('voiceWarmModal')?.classList.remove('hidden');
+}
+function hideVoiceWarm() {
+  document.getElementById('voiceWarmModal')?.classList.add('hidden');
+}
+function cancelVoiceWarm() {
+  voiceWarmCancelled = true;
+  hideVoiceWarm();
+}
+
+// Spin up (or reuse) the cloud voice pod. Returns its URL once the engine is ready,
+// or null if it couldn't start / the user cancelled (a toast is shown on failure).
+async function ensureVoiceEngine() {
+  let r = await vnvVoiceApi('wake');
+  if (r.state === 'ready' && r.url) { sharedRvcUrl = r.url; applyVoiceRouting(); return r.url; }
+  if (r.state === 'no_gpu') { showToast('No GPU free right now — please try again in a minute.', 'error', 6000); return null; }
+  if (r.error === 'no_coins') { showToast('You have no coins. Please buy coins to continue.', 'error'); openBuyCoins(); return null; }
+  if (r.error && r.state !== 'warming') { showToast('Could not start the voice engine. Please try again.', 'error', 6000); return null; }
+
+  // warming — show the overlay and poll status until the engine answers (cold start ~2-3 min)
+  showVoiceWarm();
+  const t0 = Date.now();
+  const deadline = t0 + 6 * 60 * 1000;   // allow the cold start up to 6 minutes
+  while (Date.now() < deadline) {
+    if (voiceWarmCancelled) { vnvVoiceApi('stop').catch(() => {}); return null; }
+    await delay(4000);
+    const el = document.getElementById('voiceWarmElapsed');
+    if (el) el.textContent = `${Math.round((Date.now() - t0) / 1000)}s…`;
+    const s = await vnvVoiceApi('status');
+    if (voiceWarmCancelled) { vnvVoiceApi('stop').catch(() => {}); return null; }
+    if (s.state === 'ready' && s.url) { hideVoiceWarm(); sharedRvcUrl = s.url; applyVoiceRouting(); return s.url; }
+    if (s.state === 'off') {   // pod never took or died — try waking again
+      r = await vnvVoiceApi('wake');
+      if (r.state === 'ready' && r.url) { hideVoiceWarm(); sharedRvcUrl = r.url; applyVoiceRouting(); return r.url; }
+      if (r.state === 'no_gpu') { hideVoiceWarm(); showToast('No GPU free right now — please try again in a minute.', 'error', 6000); return null; }
+    }
+  }
+  hideVoiceWarm();
+  showToast('The voice engine is taking too long to start. Please try again.', 'error', 6000);
+  return null;
+}
+
+function startVoiceBeat() {
+  if (voiceBeatInterval || studioMode) return;   // Studio = local engine, nothing to keep alive
+  voiceBeatInterval = setInterval(() => { vnvVoiceApi('beat').catch(() => {}); }, 30000);
+}
+function stopVoiceBeat() {
+  if (!voiceBeatInterval) return;
+  clearInterval(voiceBeatInterval); voiceBeatInterval = null;
+  if (!studioMode) vnvVoiceApi('stop').catch(() => {});   // begin the idle countdown on the pod
 }
 
 // Pitch slider is Voice 2.0 only. Voice-only mode uses the big centered slider;
@@ -2298,11 +2446,12 @@ function updateVoiceMatchVisibility() {
   if ((!show || !isStreaming) && vmTimer) { clearInterval(vmTimer); vmTimer = null; }
 }
 
+// Setup Guide removed in single voice mode (cloud runs the engine). Kept as null-safe no-ops.
 function openV2Guide() {
-  document.getElementById('v2GuideModal').classList.remove('hidden');
+  document.getElementById('v2GuideModal')?.classList.remove('hidden');
 }
 function closeV2Guide() {
-  document.getElementById('v2GuideModal').classList.add('hidden');
+  document.getElementById('v2GuideModal')?.classList.add('hidden');
 }
 
 async function voice2Api(action) {
@@ -2346,7 +2495,7 @@ function startEngineHeartbeat() {
     v1HeartbeatInterval = setInterval(() => { voice2Api('v1_heartbeat').catch(() => {}); }, 10000);
   } else { // Voice 2.0 — hold the single w-okada slot while streaming
     v2HeartbeatInterval = setInterval(async () => {
-      try { const r = await voice2Api('v2_heartbeat'); if (r && r.lost) { showToast('Voice 2.0 session ended.', 'info'); stopStream(); } }
+      try { const r = await voice2Api('v2_heartbeat'); if (r && r.lost) { showToast('Voice session ended.', 'info'); stopStream(); } }
       catch (_) {}
     }, 10000);
   }
