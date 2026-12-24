@@ -27,9 +27,11 @@ const IMAGE  = () => env('VNVVOICE_IMAGE') || 'runpod/pytorch:0.7.0-cu1241-torch
 const API    = () => env('VNVVOICE_RUNPOD_API') || 'https://api.runpod.io';
 const IDLE_S = Number(env('VNVVOICE_IDLE_SECONDS')) || 600;   // stop after 10 min with no heartbeat
 const BOOT_S = Number(env('VNVVOICE_BOOT_SECONDS')) || 1200;  // safety cap: stop even a stuck boot
-// GPU preference for EUR-IS-1 (must match list-gpu-types ids); tried in order, falls through on no capacity
+// GPU preference, cheapest-first; tried in order, falls through on no capacity.
+// MUST be cards actually stocked in the volume's region (DC above) or every create fails.
+// EUR-IS-1 only ever stocks L40S / A100 / RTX PRO 6000 / H100 — NOT the consumer 4090/L4/PRO4500.
 const GPUS = () => (env('VNVVOICE_GPUS') ||
-  'NVIDIA GeForce RTX 4090,NVIDIA RTX PRO 4500 Blackwell,NVIDIA L4,NVIDIA A100-SXM4-80GB')
+  'NVIDIA L40S,NVIDIA A100-SXM4-80GB,NVIDIA RTX PRO 6000 Blackwell Server Edition,NVIDIA H100 80GB HBM3')
   .split(',').map(s => s.trim()).filter(Boolean);
 
 const proxyUrl = (id) => `https://${id}-8765.proxy.runpod.net`;

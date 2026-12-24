@@ -403,33 +403,33 @@
             </div>
           </div>
           <div class="setting-row">
-            <div><div class="setting-label">Voice Only</div><div class="setting-sub">Per second of audio streaming</div></div>
+            <div><div class="setting-label">Voice Only — older sessions</div><div class="setting-sub">Legacy rate (pre-cloud), per second</div></div>
             <div class="setting-input">
               <input type="number" class="form-input" id="rateAudio" step="0.1" min="0">
               <button class="btn btn-secondary btn-sm" onclick="saveRate('audio')">Save</button>
             </div>
           </div>
           <div class="setting-row">
-            <div><div class="setting-label">Video + Voice</div><div class="setting-sub">Per second of combined streaming</div></div>
+            <div><div class="setting-label">Video + Voice — older sessions</div><div class="setting-sub">Legacy rate (pre-cloud), per second</div></div>
             <div class="setting-input">
               <input type="number" class="form-input" id="rateBoth" step="0.1" min="0">
               <button class="btn btn-secondary btn-sm" onclick="saveRate('both')">Save</button>
             </div>
           </div>
-          <!-- Voice 2.0 GPU info banner -->
-          <div style="background:rgba(255,170,0,0.08); border:1px solid rgba(255,170,0,0.3); border-radius:8px; padding:12px; margin:4px 0 12px; font-size:12px; color:var(--text2); line-height:1.6;">
-            <strong style="color:#ffaa00;">Voice 2.0 — User GPU Required</strong><br>
-            Voice 2.0 uses the free <strong>w-okada</strong> app on each user's own computer. Users need a dedicated GPU (GTX 1060+ or better) and do a one-time setup. VNV Pro shows them a step-by-step guide automatically. No extra server load on your end.
+          <!-- Cloud voice engine info banner -->
+          <div style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.3); border-radius:8px; padding:12px; margin:4px 0 12px; font-size:12px; color:var(--text2); line-height:1.6;">
+            <strong style="color:#10b981;">Cloud voice engine</strong><br>
+            The voice engine runs on an on-demand cloud GPU — no setup on the user's side. It starts on first use (~2–3 min), is shared while in use, and stops automatically when idle. The rows below are the live per-second rates.
           </div>
           <div class="setting-row">
-            <div><div class="setting-label">Voice Only — Voice 2.0 ✦</div><div class="setting-sub">Premium audio engine, per second</div></div>
+            <div><div class="setting-label">Voice Only</div><div class="setting-sub">Per second of audio streaming</div></div>
             <div class="setting-input">
               <input type="number" class="form-input" id="rateAudio2" step="0.1" min="0">
               <button class="btn btn-secondary btn-sm" onclick="saveRate('audio2')">Save</button>
             </div>
           </div>
           <div class="setting-row">
-            <div><div class="setting-label">Video + Voice — Voice 2.0 ✦</div><div class="setting-sub">Premium combined engine, per second</div></div>
+            <div><div class="setting-label">Video + Voice</div><div class="setting-sub">Per second of combined streaming</div></div>
             <div class="setting-input">
               <input type="number" class="form-input" id="rateBoth2" step="0.1" min="0">
               <button class="btn btn-secondary btn-sm" onclick="saveRate('both2')">Save</button>
@@ -629,7 +629,7 @@
         <input type="text" class="form-input" id="vFolder" placeholder="e.g. morgan_freeman">
       </div>
       <div class="form-group">
-        <label class="form-label">Voice 2.0 (w-okada) slot # — leave blank if not on Voice 2.0</label>
+        <label class="form-label">Voice engine slot # — leave blank if this voice isn't on the cloud engine</label>
         <input type="number" class="form-input" id="vWokadaSlot" min="0" placeholder="e.g. 5">
       </div>
       <div class="form-group">
@@ -819,10 +819,10 @@
     // ─── USAGE / ANALYTICS ───────────────────────────────────────────────────────
     const USAGE_FEATURES = {
       video:  { label: 'Video (Realtime)',  color: '#7c3aed' },
-      audio:  { label: 'Voice 1.0',         color: '#06b6d4' },
-      both:   { label: 'Voice + Video 1.0', color: '#3b82f6' },
-      audio2: { label: 'Voice 2.0',         color: '#10b981' },
-      both2:  { label: 'Voice + Video 2.0', color: '#f59e0b' },
+      audio:  { label: 'Voice (older)',       color: '#06b6d4' },
+      both:   { label: 'Voice + Video (older)', color: '#3b82f6' },
+      audio2: { label: 'Voice',               color: '#10b981' },
+      both2:  { label: 'Voice + Video',       color: '#f59e0b' },
       record: { label: 'Voice Swap',        color: '#ec4899' },
       edit:   { label: 'Video Editor',      color: '#ef4444' },
     };

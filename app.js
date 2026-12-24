@@ -2281,29 +2281,36 @@ function cancelVoiceWarm() {
 // Spin up (or reuse) the cloud voice pod. Returns its URL once the engine is ready,
 // or null if it couldn't start / the user cancelled (a toast is shown on failure).
 async function ensureVoiceEngine() {
-  let r = await vnvVoiceApi('wake');
-  if (r.state === 'ready' && r.url) { sharedRvcUrl = r.url; applyVoiceRouting(); return r.url; }
-  if (r.state === 'no_gpu') { showToast('No GPU free right now — please try again in a minute.', 'error', 6000); return null; }
-  if (r.error === 'no_coins') { showToast('You have no coins. Please buy coins to continue.', 'error'); openBuyCoins(); return null; }
-  if (r.error && r.state !== 'warming') { showToast('Could not start the voice engine. Please try again.', 'error', 6000); return null; }
-
-  // warming — show the overlay and poll status until the engine answers (cold start ~2-3 min)
   showVoiceWarm();
   const t0 = Date.now();
-  const deadline = t0 + 6 * 60 * 1000;   // allow the cold start up to 6 minutes
+  const deadline  = t0 + 6 * 60 * 1000;        // allow the cold start up to 6 minutes
+  const noGpuTill = t0 + 90 * 1000;            // GPU stock is intermittent — keep retrying for ~90s
+  let warming = false;                         // true once a pod exists (then we only poll status)
+
   while (Date.now() < deadline) {
     if (voiceWarmCancelled) { vnvVoiceApi('stop').catch(() => {}); return null; }
-    await delay(4000);
+
+    // warming → just watch the pod; otherwise (re)try to grab a GPU
+    const r = warming ? await vnvVoiceApi('status') : await vnvVoiceApi('wake');
+    if (voiceWarmCancelled) { vnvVoiceApi('stop').catch(() => {}); return null; }
+
+    if (r.state === 'ready' && r.url) { hideVoiceWarm(); sharedRvcUrl = r.url; applyVoiceRouting(); return r.url; }
+    if (r.error === 'no_coins') { hideVoiceWarm(); showToast('You have no coins. Please buy coins to continue.', 'error'); openBuyCoins(); return null; }
+
+    if (r.state === 'warming') {
+      warming = true;
+    } else if (r.state === 'no_gpu') {
+      warming = false;                         // nothing was created — try again shortly
+      if (Date.now() > noGpuTill) { hideVoiceWarm(); showToast('No GPU free right now — please try again in a minute.', 'error', 6000); return null; }
+    } else if (r.state === 'off' || r.state === 'dead') {
+      warming = false;                         // pod never took or died — wake again next loop
+    } else if (r.error) {
+      hideVoiceWarm(); showToast('Could not start the voice engine. Please try again.', 'error', 6000); return null;
+    }
+
     const el = document.getElementById('voiceWarmElapsed');
     if (el) el.textContent = `${Math.round((Date.now() - t0) / 1000)}s…`;
-    const s = await vnvVoiceApi('status');
-    if (voiceWarmCancelled) { vnvVoiceApi('stop').catch(() => {}); return null; }
-    if (s.state === 'ready' && s.url) { hideVoiceWarm(); sharedRvcUrl = s.url; applyVoiceRouting(); return s.url; }
-    if (s.state === 'off') {   // pod never took or died — try waking again
-      r = await vnvVoiceApi('wake');
-      if (r.state === 'ready' && r.url) { hideVoiceWarm(); sharedRvcUrl = r.url; applyVoiceRouting(); return r.url; }
-      if (r.state === 'no_gpu') { hideVoiceWarm(); showToast('No GPU free right now — please try again in a minute.', 'error', 6000); return null; }
-    }
+    await delay(warming ? 4000 : 8000);        // poll a warming pod fast; space out GPU retries
   }
   hideVoiceWarm();
   showToast('The voice engine is taking too long to start. Please try again.', 'error', 6000);
